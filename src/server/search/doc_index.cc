@@ -1226,7 +1226,7 @@ ShardDocIndex* ShardDocIndices::GetIndex(string_view name) {
 }
 
 void ShardDocIndices::InitIndex(const OpArgs& op_args, std::string_view name,
-                                shared_ptr<const DocIndex> index_ptr) {
+                                shared_ptr<const DocIndex> index_ptr, bool is_journal) {
   auto shard_index = make_unique<ShardDocIndex>(std::move(index_ptr));
   auto [it, _] = indices_.emplace(name, std::move(shard_index));
 
@@ -1234,7 +1234,7 @@ void ShardDocIndices::InitIndex(const OpArgs& op_args, std::string_view name,
 
   // Don't build while loading, shutting down, etc.
   // After loading, indices are rebuilt separately
-  if (ServerState::tlocal()->gstate() == GlobalState::ACTIVE)
+  if (ServerState::tlocal()->gstate() == GlobalState::ACTIVE || is_journal)
     it->second->Rebuild(op_args, &local_mr_);
 
   op_args.GetDbSlice().SetDocDeletionCallback(
