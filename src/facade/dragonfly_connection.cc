@@ -1575,28 +1575,60 @@ bool Connection::ProcessControlMessages(uint32_t quota) {
   // ReplyBatch() and ExecuteBatch() both reset it via absl::Cleanup guards on all return paths.
   DCHECK(!reply_builder_->IsBatchMode());
   uint32_t dispatched = 0;
+  bool migration_break = false;
 
-  while (!dispatch_q_.empty()) {
-    // If Quota reached: stop draining the dispatch queue and fall through to the data path.
-    if ((quota > 0) && (dispatched >= quota)) {
-      LOG_EVERY_T(INFO, 1) << "[" << id_ << "] V2 dispatch_q_ quota reached (" << dispatched << "/"
-                           << quota << "), falling through to data path";
-      return true;
-    }
+  // - The outer do-while loop batches wakeups to process multiple PubSub messages in a single
+  // iteration.
+  // - After draining the queue, if there's no data-path work we yield briefly - giving the
+  // proactor one scheduling slot to deliver pending notifications, then re-check.
+  // - This keeps us inside the dispatch_q_ block instead of looping back to the idle-await
+  // flush, combining many PubSub replies into a single sendmsg syscall.
+  do {
+    while (!dispatch_q_.empty()) {
+      // Quota reached: stop draining the dispatch queue and fall through to the data path.
+      if ((quota > 0) && (dispatched >= quota)) {
+        LOG_EVERY_T(INFO, 1) << "[" << id_ << "] V2 dispatch_q_ quota reached (" << dispatched
+                             << "/" << quota << "), falling through to data path";
+        return true;
+      }
 
-    auto msg = std::move(dispatch_q_.front());
-    dispatch_q_.pop_front();
-    UpdateDispatchStats(msg, false /* subtract */);
-    dispatched++;
+      auto msg = std::move(dispatch_q_.front());
+      dispatch_q_.pop_front();
+      UpdateDispatchStats(msg, false /* subtract */);
+      dispatched++;
 
-    // If a MigrationRequestMessage arrives via the dispatch queue, stop processing
-    // and let the loop iterate back to HandleMigrateRequest() at the top.
-    if (std::holds_alternative<MigrationRequestMessage>(msg.handle)) {
+      // If a MigrationRequestMessage arrives via the dispatch queue, stop processing
+      // and let the loop iterate back to HandleMigrateRequest() at the top.
+      if (std::holds_alternative<MigrationRequestMessage>(msg.handle)) {
+        migration_break = true;
+        break;
+      }
+
+      std::visit(AsyncOperations{reply_builder_.get(), this}, msg.handle);
+    }  // while
+
+    // `migration_break` is set when we encounter a MigrationRequestMessage in dispatch_q_,
+    // while the second check covers migration readiness established outside this path.
+    const bool pause_for_migration =
+        migration_break || (migration_request_ && (cc_->subscriptions == 0));
+
+    // Stop collecting messages if any condition requires immediate attention.
+    if (pause_for_migration || cc_->conn_closing || io_ec_) {
       break;
     }
 
-    std::visit(AsyncOperations{reply_builder_.get(), this}, msg.handle);
-  }
+    // Only yield when truly idle:
+    // - lets the proactor deliver more notifications so we
+    // drain them here instead of looping back to the idle-await flush (one sendmsg each).
+    // - parsed_cmd_q_len_ == 0 covers all data-path states (waiting, in-flight, reply-ready)
+    // since commands stay counted until ReleaseParsedCommand().
+    // - Edge case: a stale parsed_head_ with CanReply() true after the last release - one harmless
+    // extra yield.
+    if (dispatch_q_.empty() && (io_buf_.InputLen() == 0) && (parsed_cmd_q_len_ == 0) &&
+        !pending_input_) {
+      ThisFiber::Yield();
+    }
+  } while (!dispatch_q_.empty());
 
   return false;
 }
