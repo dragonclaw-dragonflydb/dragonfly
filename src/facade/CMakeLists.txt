@@ -11,7 +11,7 @@ if (DF_USE_SSL)
   target_compile_definitions(dfly_facade PRIVATE DFLY_USE_SSL)
 endif()
 
-cxx_link(dfly_facade dfly_parser_lib http_server_lib fibers2
+cxx_link(dfly_facade dfly_parser_lib dfly_core http_server_lib fibers2
          ${TLS_LIB} TRDP::mimalloc2 TRDP::dconv redis_lib)
 
 add_library(facade_test facade_test.cc resp_expr_test_utils.cc)
