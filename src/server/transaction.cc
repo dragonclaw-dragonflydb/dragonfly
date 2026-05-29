@@ -766,7 +766,9 @@ void Transaction::ScheduleInternal() {
       // in the lower-level code. It's not really needed otherwise because we run inline.
 
       // single shard schedule operation can't fail
+      ServerState::tlocal()->SetInlinedTxRunning(true);
       CHECK(ScheduleInShard(EngineShard::tlocal(), optimistic_exec));
+      ServerState::tlocal()->SetInlinedTxRunning(false);
       run_barrier_.Dec();
       break;
     }
@@ -932,10 +934,13 @@ void Transaction::SingleHopAsync(RunnableType cb) {
     };
 
     // Dispatch to shard
-    if (CanRunInlined())
+    if (CanRunInlined()) {
+      ServerState::tlocal()->SetInlinedTxRunning(true);
       shard_cb();
-    else
+      ServerState::tlocal()->SetInlinedTxRunning(false);
+    } else {
       shard_set->Add(unique_shard_id_, shard_cb);
+    }
   } else {
     ScheduleInternal();
     DispatchHop();  // won't wait on run_barrier_
@@ -1008,7 +1013,9 @@ void Transaction::DispatchHop() {
   if (CanRunInlined()) {
     DCHECK_EQ(run_cnt, 1u);
     DVLOG(1) << "Short-circuit ExecuteAsync " << DebugId();
+    ServerState::tlocal()->SetInlinedTxRunning(true);
     EngineShard::tlocal()->PollExecution("exec_cb", this);
+    ServerState::tlocal()->SetInlinedTxRunning(false);
     return;
   }
 

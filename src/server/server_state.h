@@ -194,6 +194,14 @@ class ServerState {  // public struct - to allow initialization.
 
   bool AllowInlineScheduling() const;
 
+  // True while an inlined transaction callback is running.
+  bool IsInlinedTxRunning() const {
+    return inlined_tx_running_;
+  }
+  void SetInlinedTxRunning(bool v) {
+    inlined_tx_running_ = v;
+  }
+
   // Borrow interpreter from interpreter pool, return it with ReturnInterpreter.
   // Will block if no interpreters are aviable. Use with caution!
   Interpreter* BorrowInterpreter();
@@ -298,6 +306,7 @@ class ServerState {  // public struct - to allow initialization.
   // A fiber constantly watching connections on the main listener.
   void ConnectionsWatcherFb(util::ListenerInterface* main);
 
+  bool inlined_tx_running_ = false;
   int64_t live_transactions_ = 0;
   SlowLogShard slow_log_shard_;
   mi_heap_t* data_heap_;

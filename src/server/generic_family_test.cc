@@ -2040,6 +2040,58 @@ TEST_F(GenericFamilyTest, ContainerIterationYields) {
   EXPECT_GT(delta, 0);
 }
 
+// Verifies that inlined transaction execution does not yield while iterating
+// a container, preventing concurrent mutations executing in between.
+TEST_F(GenericFamilyTest, InlinedYieldNoTornReads) {
+  absl::FlagSaver fs;
+  absl::SetFlag(&FLAGS_container_iteration_yield_interval_usec, 1);
+
+  constexpr int kListSize = 5000;
+  constexpr int kIterations = 500;
+
+  const char* kKey = "list1";
+
+  // Build a large list with quicklist encoding. All elements are "A".
+  for (int start = 0; start < kListSize; start += 500) {
+    vector<string> args = {"rpush", kKey};
+    for (int i = 0; i < 500; i++) {
+      args.push_back("A");
+    }
+    Run(absl::Span<const string>(args));
+  }
+
+  atomic_bool done{false};
+  atomic_int corruptions{0};
+
+  // Repeatedly LRANGE the entire list and check all values are "A".
+  auto reader = pp_->at(0)->LaunchFiber([&] {
+    for (int i = 0; i < kIterations && corruptions.load() == 0; i++) {
+      auto resp = Run("reader", {"lrange", kKey, "0", "-1"});
+      auto arr = StrArray(resp);
+      EXPECT_EQ(arr.size(), kListSize);
+      for (const auto& val : arr) {
+        if (val != "A") {
+          corruptions.fetch_add(1);
+          break;
+        }
+      }
+    }
+    done.store(true);
+  });
+
+  // Concurrently RPUSH "B" values to the same list from the same proactor thread.
+  auto writer = pp_->at(0)->LaunchFiber([&] {
+    while (!done.load()) {
+      Run("writer", {"rpush", kKey, "B"});
+    }
+  });
+
+  reader.Join();
+  writer.Join();
+
+  EXPECT_EQ(corruptions.load(), 0);
+}
+
 // Regression test for SORT BY nosort STORE inside MULTI/EXEC does a
 // non-concluding Execute() hop to fetch elements, then falls through to the
 // unsorted reply path without a concluding hop or Conclude().

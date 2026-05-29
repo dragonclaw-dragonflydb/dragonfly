@@ -14,6 +14,7 @@
 #include "server/db_slice.h"
 #include "server/engine_shard_set.h"
 #include "server/namespaces.h"
+#include "server/server_state.h"
 #include "server/transaction.h"
 #include "src/facade/op_status.h"
 
@@ -148,8 +149,9 @@ OpResult<ShardFFResult> FindFirstNonEmpty(Transaction* trans, int req_obj_type) 
 void YieldLongIteration(bool allow_yield) {
   static const uint32_t interval_usec =
       absl::GetFlag(FLAGS_container_iteration_yield_interval_usec);
-  if (allow_yield && interval_usec > 0 &&
-      base::CycleClock::ToUsec(util::ThisFiber::GetRunningTimeCycles()) > interval_usec) {
+  uint64_t running_usec = base::CycleClock::ToUsec(util::ThisFiber::GetRunningTimeCycles());
+  if (allow_yield && !ServerState::tlocal()->IsInlinedTxRunning() && interval_usec > 0 &&
+      running_usec > interval_usec) {
     util::ThisFiber::Yield();
   }
 }
